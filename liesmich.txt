@@ -1,0 +1,72 @@
+TOKEN DELETER - fuer GeoWorks 1 (Ensemble 1.2 / GeoWorks 1.28)
+================================================================
+
+Zeigt alle Eintraege der Token-Datenbank (SYSTEM\TOKEN.DB) als Icons an
+und loescht einzelne Eintraege. Vorbild ist der gemeinfreie "Token Deleter"
+von Marcus Groeber aus PC/GEOS 2 / FreeGEOS; dies ist eine neue Umsetzung
+in 8086-Assembler fuer GeoWorks 1.
+
+DATEI
+  g1tokdel.geo   das Programm ("Token Deleter", eigenes Icon)
+
+INSTALLATION
+  1. GEOS beenden.
+  2. Eine Sicherung von GEOWORKS\SYSTEM\TOKEN.DB anlegen.
+  3. g1tokdel.geo nach GEOWORKS\WORLD kopieren, GEOS starten und
+     "Token Deleter" oeffnen.
+
+BEDIENUNG
+  Klick / Pfeiltasten   Icon auswaehlen (oben stehen Kuerzel und
+                        Hersteller-Nr., z. B. "TIME",0)
+  Leertaste / + / -     seitenweise blaettern
+  Pos1 / Ende           an den Anfang / das Ende der Liste
+  Entf (oder L)         ausgewaehltes Token loeschen - es folgt eine
+                        Rueckfrage
+  J oder Eingabe        Loeschen bestaetigen, N oder Esc = abbrechen
+  F5 (oder R)           Liste neu einlesen
+
+  Bild auf / Bild ab werden von der Ansicht selbst verarbeitet und
+  sind deshalb zum Blaettern nicht geeignet.
+
+ANZEIGE
+  Kopfzeile: Anzahl der Token, Seite, Anzeigetyp.
+  Doppelter roter Rahmen: die Bilddaten dieses Icons sind beschaedigt
+  (sie wuerden beim Auspacken ueber den Puffer hinausschreiben und
+  GeoWorks abstuerzen lassen). Solche Token kann man gefahrlos loeschen.
+  Grauer Rahmen: zu diesem Token gibt es kein passendes Icon.
+
+WICHTIG
+  * GeoManager-Ordnerfenster vor dem Loeschen schliessen. GeoManager
+    merkt sich die Icons offener Ordner und koennte sonst auf ein
+    geloeschtes Icon zugreifen.
+  * Geloescht wird genau der ausgewaehlte Eintrag, auch wenn es das
+    Token mehrfach gibt.
+  * Loescht man das Icon eines installierten Programms, traegt GeoWorks
+    es meist beim naechsten Start des Programms wieder ein.
+
+FEHLER IN GEOWORKS 1.x
+  Die Suchroutine der UI (u. a. TokenRemoveToken, TokenLookupMoniker)
+  vergleicht zuerst die vier Buchstaben und bricht beim ersten Treffer
+  ab, wenn die Herstellernummer nicht passt. Steht z. B. "TIME",222 vor
+  "TIME",0 in der Datenbank, findet GeoWorks "TIME",0 nie: es laesst
+  sich mit der UI-Routine nicht loeschen und bekommt kein Icon.
+  Token Deleter loescht deshalb selbst, mit denselben Schritten wie die
+  UI-Routine, aber am ausgewaehlten Eintrag.
+
+DATEI VERKLEINERN
+  TOKEN.DB ist eine VM-Datei. Geloeschte Eintraege hinterlassen Luecken;
+  GeoWorks schiebt die Datei erst zusammen, wenn weniger als die
+  "Verdichtungsschwelle" (Standard 70 %) belegt ist. Die Schwelle steht
+  als Wort im VM-Kopf (Position des Kopfs: Doppelwort an Dateioffset
+  0CCh, Schwelle: Kopf + 16h). Auf 99 gesetzt schiebt GeoWorks die
+  Datei beim naechsten Schreiben zusammen. Nur bei beendetem GEOS und
+  mit Sicherung aendern.
+
+TECHNIK
+  Benutzt die Token-Routinen der GeoWorks-1.28-UI (UI.GEO, Protokoll
+  693.0) und findet die Token-Datenbank ueber UI-interne Daten. Vor der
+  Benutzung wird der betreffende UI-Code Byte fuer Byte geprueft; passt
+  die UI-Version nicht, zeigt das Programm nur eine Meldung und aendert
+  nichts.
+
+Copyright 2026 Johannes Moeller, Apache License 2.0

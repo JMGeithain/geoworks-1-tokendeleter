@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "name": "g1tokdel",
+  "kind": "application",
+  "backend": "ensemble12",
+  "cpu": "8086",
+  "long_name": "Token Deleter",
+  "token": "G1TD",
+  "sources": [
+    {
+      "language": "nasm",
+      "path": "tokendel.nasm"
+    }
+  ],
+  "imports": [
+    { "name": "dbase", "protocol": [601, 0] }
+  ],
+  "view": {
+    "width": 620,
+    "height": 352,
+    "max_width": 2048,
+    "max_height": 1536
+  },
+  "native_runtime_tested": true,
+  "icon": {
+    "art": "icon.txt"
+  },
+  "window_hint": [
+    7,
+    2
+  ]
+}
