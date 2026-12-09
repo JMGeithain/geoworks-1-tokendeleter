@@ -16,20 +16,23 @@ INSTALLATION
      "Token Deleter" oeffnen.
 
 BEDIENUNG
-  Klick / Pfeiltasten   Icon auswaehlen (oben stehen Kuerzel und
-                        Hersteller-Nr., z. B. "TIME",0)
-  Leertaste / + / -     seitenweise blaettern
-  Pos1 / Ende           an den Anfang / das Ende der Liste
+  Alle Token stehen in einem Fenster mit Bildlaufleiste rechts
+  (auch Mausrad). Die Kopfzeile bleibt oben stehen. Bildschirmfuellend
+  nutzt das Fenster die ganze Breite, es passen mehr Icons in eine Zeile.
+
+  Klick / Pfeiltasten   Icon auswaehlen (oben stehen Kuerzel,
+                        Hersteller-Nr. und laufende Nummer); die Ansicht
+                        rollt mit
+  Bild auf / Bild ab    um eine Fensterhoehe rollen
+  Leertaste / + / -     ebenso
+  Pos1 / Ende           erstes / letztes Token auswaehlen
   Entf (oder L)         ausgewaehltes Token loeschen - es folgt eine
                         Rueckfrage
   J oder Eingabe        Loeschen bestaetigen, N oder Esc = abbrechen
   F5 (oder R)           Liste neu einlesen
 
-  Bild auf / Bild ab werden von der Ansicht selbst verarbeitet und
-  sind deshalb zum Blaettern nicht geeignet.
-
 ANZEIGE
-  Kopfzeile: Anzahl der Token, Seite, Anzeigetyp.
+  Kopfzeile: Anzahl der Token, Nummer des gewaehlten Tokens.
   Doppelter roter Rahmen: die Bilddaten dieses Icons sind beschaedigt
   (sie wuerden beim Auspacken ueber den Puffer hinausschreiben und
   GeoWorks abstuerzen lassen). Solche Token kann man gefahrlos loeschen.

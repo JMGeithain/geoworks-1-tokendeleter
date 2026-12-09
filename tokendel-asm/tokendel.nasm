@@ -80,29 +80,30 @@ view_exposed:
  mov [cs:win],cx
  mov di,cx
  KCALL 211                       ; GrCreateState
- KCALL 440                       ; GrGetWinBounds
- mov [cs:orgx],ax                ; document origin of the visible area
- mov [cs:orgy],bx
- sub cx,ax
- inc cx
- mov [cs:winw],cx
- sub dx,bx
- inc dx
- mov [cs:winh],dx
+ call bounds
  call layout
- call page_to_sel
+ call doc_size
  KCALL 446                       ; GrBeginUpdate
  call draw_all
  KCALL 447                       ; GrEndUpdate
  KCALL 212                       ; GrDestroyState
+ ; the view scrolled by itself (scroll bar, keys, wheel): it moved the old
+ ; picture including the header, so paint everything at the new position
+ mov ax,[cs:orgy]
+ cmp ax,[cs:painty]
+ je .r
+ call redraw_all
+.r:
  retf
 
-; CX = x, DX = y in the view.  Returns AX = MRF_PROCESSED.
+; CX = x, DX = y in document coordinates.  Returns AX = MRF_PROCESSED.
 start_select:
  mov byte [cs:msgstate],0
  mov byte [cs:confirm],0
- sub cx,[cs:orgx]
- sub dx,[cs:orgy]
+ mov ax,dx
+ sub ax,[cs:orgy]
+ cmp ax,HDR                      ; click into the header
+ jl .nohit
  sub dx,HDR
  jb .nohit
  mov [cs:lasty],dx
@@ -114,16 +115,13 @@ start_select:
  div bx                          ; AX = column
  cmp ax,[cs:cols]
  jae .nohit
- mov cx,ax
+ mov cx,ax                       ; CX = column
  mov ax,[cs:lasty]
  xor dx,dx
  mov bx,CHT
  div bx                          ; AX = row
- cmp ax,[cs:rows]
- jae .nohit
  mul word [cs:cols]
  add ax,cx
- add ax,[cs:top]
  cmp ax,[cs:ntok]
  jae .nohit
  call set_sel
@@ -135,9 +133,11 @@ start_select:
  retf
 
 kbd_char:
+ mov [cs:entds],ds               ; for passing keys on to the view
+ mov [cs:entes],es
  test dl,0x81                    ; key release / state key
  jz .press
- retf
+ jmp pass_event
 .press:
  mov al,cl
  cmp byte [cs:confirm],0
@@ -172,7 +172,7 @@ kbd_char:
  je .del
  cmp al,0x84                     ; VC_F5
  je .reload
- retf
+ jmp pass_event
 .chars:
  cmp al,0x1b
  je .esc
@@ -189,9 +189,13 @@ kbd_char:
  je .prev
  retf
 .next:
- jmp nav_pgdn
+ mov al,0x97                     ; one window down: the view scrolls
+ call pass_key
+ retf
 .prev:
- jmp nav_pgup
+ mov al,0x96
+ call pass_key
+ retf
 .esc:
  mov byte [cs:msgstate],0
  call redraw_header
@@ -208,12 +212,48 @@ kbd_char:
  call load_tokens
  mov byte [cs:msgstate],0
  call clamp_sel
- call page_to_sel
+ call doc_size
  call redraw_all
  retf
 
-navtab: dw nav_up, nav_down, nav_right, nav_left, nav_home, nav_end, nav_pgup, nav_pgdn
+; the unchanged key event to the superclass: the view handles it
+; (page keys, keys we do not use)
+pass_event:
+ mov ds,[cs:entds]
+ mov es,[cs:entes]
+ mov ax,0x007b
+ mov di,PROCESS_CLASS
+ KCALL 489                       ; ObjCallSuperNoLock
+ retf
 
+; AL = virtual key: sent like a key press to the superclass, so that the
+; view scrolls (arrow key = one row, page key = one window)
+pass_key:
+ push ds
+ push es
+ push bx
+ push si
+ push bp
+ mov cl,al
+ mov ch,0xff                     ; control character set
+ xor dx,dx                       ; pressed, no shift state
+ xor bp,bp
+ mov ds,[cs:entds]
+ mov es,[cs:entes]
+ mov ax,0x007b
+ mov di,PROCESS_CLASS
+ KCALL 489
+ pop bp
+ pop si
+ pop bx
+ pop es
+ pop ds
+ ret
+
+navtab: dw nav_up, nav_down, nav_right, nav_left, nav_home, nav_end, nav_page, nav_page
+
+nav_page:                        ; Bild auf / Bild ab: the view scrolls
+ jmp pass_event
 nav_up:
  mov ax,[cs:cols]
  neg ax
@@ -227,13 +267,6 @@ nav_right:
 nav_left:
  mov ax,-1
  jmp nav_rel
-nav_pgup:
- mov ax,[cs:perpage]
- neg ax
- jmp nav_rel
-nav_pgdn:
- mov ax,[cs:perpage]
- jmp nav_rel
 nav_home:
  xor ax,ax
  jmp nav_abs
@@ -245,7 +278,7 @@ nav_rel:                         ; AX = signed step
  mov bx,[cs:sel]
  cmp bx,NONE
  jne .have
- mov ax,[cs:top]
+ call first_visible
  jmp nav_abs
 .have:
  add ax,bx
@@ -262,20 +295,15 @@ nav_abs:
  je .none
  mov byte [cs:msgstate],0
  call set_sel
+ call make_visible
 .none:
  retf
 
 ; ================================================================ selection
-; AX = new selection index (valid).  Redraws what is necessary.
+; AX = new selection index (valid).  Redraws the old and the new cell.
 set_sel:
  mov bx,[cs:sel]
  mov [cs:sel],ax
- push bx
- mov cx,[cs:top]
- call page_to_sel
- cmp cx,[cs:top]
- pop bx
- jne .full
  mov di,[cs:win]
  test di,di
  jz .done
@@ -288,12 +316,9 @@ set_sel:
 .noold:
  mov ax,[cs:sel]
  call draw_cell
- call draw_header
+ call draw_header                ; cells may reach under the header
  KCALL 212
 .done:
- ret
-.full:
- call redraw_all
  ret
 
 clamp_sel:
@@ -308,21 +333,104 @@ clamp_sel:
 .ok:
  ret
 
-; top = first index of the page that contains the selection (or still valid)
-page_to_sel:
+; AX = index of the first token row that is fully visible
+first_visible:
+ mov ax,[cs:orgy]
+ add ax,CHT-1
+ xor dx,dx
+ mov bx,CHT
+ div bx
+ mul word [cs:cols]
+ cmp ax,[cs:ntok]
+ jb .ok
+ xor ax,ax
+.ok:
+ ret
+
+; scrolls the view until the selected row is visible below the header:
+; the view moves one row (CHT, its scroll step) per arrow key
+make_visible:
  mov ax,[cs:sel]
  cmp ax,NONE
- jne .have
- mov ax,[cs:top]
- cmp ax,[cs:ntok]
- jb .have
- xor ax,ax
-.have:
+ je .r
+ cmp word [cs:win],0
+ je .r
  xor dx,dx
- mov bx,[cs:perpage]
- div bx
+ div word [cs:cols]
+ mov bx,CHT
  mul bx
- mov [cs:top],ax
+ add ax,HDR                      ; AX = top of the row (document)
+ mov cx,[cs:orgy]
+ add cx,HDR                      ; CX = first free line below the header
+ cmp ax,cx
+ jb .up
+ add ax,CHT
+ mov cx,[cs:orgy]
+ add cx,[cs:winh]                ; CX = bottom of the window
+ cmp ax,cx
+ jbe .r
+ sub ax,cx                       ; pixels missing below
+ mov dl,0x91                     ; VC_DOWN
+ jmp .count
+.up:
+ sub cx,ax                       ; pixels missing above
+ mov ax,cx
+ mov dl,0x90                     ; VC_UP
+.count:
+ add ax,CHT-1
+ push dx
+ xor dx,dx
+ mov bx,CHT
+ div bx
+ pop dx
+ mov cx,ax                       ; CX = rows to scroll
+ cmp cx,4
+ jbe .rows
+ ; far away (Pos1, Ende): whole windows first
+ mov ax,[cs:winh]
+ sub ax,HDR
+ mov bx,CHT
+ push dx
+ xor dx,dx
+ div bx                          ; rows per window (roughly)
+ pop dx
+ test ax,ax
+ jz .rows
+ mov bx,ax
+ mov ax,cx
+ add ax,bx
+ dec ax                          ; rounded up: the view stops at the ends
+ push dx
+ xor dx,dx
+ div bx
+ mov cx,ax                       ; CX = whole windows
+ pop dx
+ add dl,6                        ; VC_UP->VC_PREVIOUS, VC_DOWN->VC_NEXT
+ jcxz .rest
+.page:
+ push cx
+ push dx
+ mov al,dl
+ call pass_key
+ pop dx
+ pop cx
+ loop .page
+.rest:
+ sub dl,6
+ ; the exact page size of the view is not known: the next arrow key
+ ; corrects the rest
+ jmp .r
+.rows:
+ jcxz .r
+.row:
+ push cx
+ push dx
+ mov al,dl
+ call pass_key
+ pop dx
+ pop cx
+ loop .row
+.r:
  ret
 
 delete_sel:
@@ -348,7 +456,7 @@ delete_sel:
  mov byte [cs:msgstate],2
 .ok:
  call clamp_sel
- call page_to_sel
+ call doc_size
  call redraw_all
 .out:
  ret
@@ -620,21 +728,64 @@ layout:
  inc ax
 .w1:
  mov [cs:cols],ax
- mov ax,[cs:winh]
- sub ax,HDR+2
- jnc .h
- xor ax,ax
-.h:
+ ret
+
+; document size for the view's scroll bar: header plus all token rows, at
+; least the window; told to the view only when it changed (MSG 0x421F,
+; CX x DX, as in Translator and PDF-Betrachter)
+doc_size:
+ mov ax,[cs:ntok]
+ add ax,[cs:cols]
+ dec ax
  xor dx,dx
+ div word [cs:cols]              ; rows
  mov bx,CHT
- div bx
- test ax,ax
- jnz .h1
- inc ax
-.h1:
- mov [cs:rows],ax
- mul word [cs:cols]
- mov [cs:perpage],ax
+ mul bx
+ test dx,dx
+ jnz .big
+ add ax,HDR+4
+ jc .big
+ cmp ax,32000
+ jbe .h
+.big:
+ mov ax,32000                    ; GEOS coordinates are signed
+.h:
+ cmp ax,[cs:winh]
+ jae .h2
+ mov ax,[cs:winh]
+.h2:
+ mov dx,ax
+ ; width: the largest view (project.json max_width), not the current window:
+ ; a document as narrow as the window would hold the view at its old width
+ ; when the window is maximized.  Columns follow the visible width.
+ mov cx,2048
+ cmp cx,[cs:docw]
+ jne .send
+ cmp dx,[cs:doch]
+ je .r
+.send:
+ mov [cs:docw],cx
+ mov [cs:doch],dx
+ push bx
+ push si
+ push di
+ push bp
+ push cx
+ push dx
+ mov bx,3                        ; interface resource
+ KCALL 150                       ; GeodeGetResourceHandle
+ pop dx
+ pop cx
+ mov si,0x28                     ; the GenView
+ xor bp,bp
+ mov ax,0x421f                   ; set document size
+ xor di,di                       ; send (queued)
+ KCALL 169                       ; ObjMessage
+ pop bp
+ pop di
+ pop si
+ pop bx
+.r:
  ret
 
 ; ================================================================ drawing
@@ -660,17 +811,32 @@ redraw_header:
 .none:
  ret
 
-; DI = GState; keeps BX, reads the visible origin
+; DI = GState; keeps BX, reads the visible area
 getorg:
+bounds:
  push bx
- KCALL 440                       ; GrGetWinBounds
+ push cx
+ push dx
+ push di
+ KCALL 440                       ; GrGetWinBounds (document coordinates)
+ pop di
  mov [cs:orgx],ax
  mov [cs:orgy],bx
+ sub cx,ax
+ inc cx
+ mov [cs:winw],cx
+ sub dx,bx
+ inc dx
+ mov [cs:winh],dx
+ pop dx
+ pop cx
  pop bx
  ret
 
-; DI = GState
+; DI = GState.  Draws the visible token rows, then the header on top.
 draw_all:
+ mov ax,[cs:orgy]
+ mov [cs:painty],ax
  mov al,BGCOL
  call areacol
  mov ax,[cs:orgx]
@@ -679,11 +845,24 @@ draw_all:
  add cx,[cs:winw]
  mov dx,bx
  add dx,[cs:winh]
- add bx,HDR
  KCALL 336                       ; GrFillRect
- call draw_header
- mov ax,[cs:top]
- mov cx,[cs:perpage]
+ ; first row: the one under the header (row r spans HDR+r*CHT .. +CHT)
+ mov ax,[cs:orgy]
+ xor dx,dx
+ mov bx,CHT
+ div bx
+ mul word [cs:cols]
+ push ax                         ; first index
+ ; rows down to the bottom of the window
+ mov ax,[cs:winh]
+ add ax,CHT-1
+ xor dx,dx
+ mov bx,CHT
+ div bx
+ inc ax
+ mul word [cs:cols]
+ mov cx,ax                       ; number of cells
+ pop ax
 .cell:
  cmp ax,[cs:ntok]
  jae .done
@@ -695,6 +874,7 @@ draw_all:
  inc ax
  loop .cell
 .done:
+ call draw_header
  ret
 
 ; AL = palette index
@@ -703,24 +883,21 @@ areacol:
  KCALL 355                       ; GrSetAreaColor
  ret
 
-; AX = token index (must be on the current page), DI = GState
+; AX = token index, DI = GState (document coordinates)
 draw_cell:
  push ax
  mov bx,ax
- sub ax,[cs:top]
  xor dx,dx
  div word [cs:cols]              ; AX = row, DX = column
  push dx
  mov cx,CHT
  mul cx
  add ax,HDR
- add ax,[cs:orgy]
  mov [cs:cy],ax
  pop ax
  mov cx,CW
  mul cx
  add ax,MX
- add ax,[cs:orgx]
  mov [cs:cx0],ax
  ; background
  mov al,BGCOL
@@ -1131,9 +1308,9 @@ draw_header:
  mov cx,ax
  add cx,[cs:winw]
  mov dx,bx
- add dx,HDR-3
+ add dx,HDR
  KCALL 336
- ; ---- line 1: count and page
+ ; ---- line 1: count and number of the selected token
  call buf_reset
  mov si,s_title
  call buf_str
@@ -1148,30 +1325,13 @@ draw_header:
 .nomore:
  mov si,s_tokens
  call buf_str
- cmp word [cs:ntok],0
+ cmp word [cs:sel],NONE
  je .l1done
  mov si,s_page
  call buf_str
- mov ax,[cs:top]
- xor dx,dx
- div word [cs:perpage]
+ mov ax,[cs:sel]
  inc ax
  call buf_num
- mov si,s_of
- call buf_str
- mov ax,[cs:ntok]
- dec ax
- xor dx,dx
- div word [cs:perpage]
- inc ax
- call buf_num
- mov si,s_dt
- call buf_str
- mov al,[cs:dtype]
- xor ah,ah
- call buf_num
- mov al,')'
- call buf_chr
 .l1done:
  mov ax,MX
  add ax,[cs:orgx]
@@ -1315,11 +1475,9 @@ buf_tok:                         ; SI -> entry: "ABCD",manuf
 
 ; ================================================================ data
 ; GEOS character set: 8Ah = a umlaut, 9Ah = o umlaut, 9Fh = u umlaut
-s_title:    db 'Token Deleter 1.4  -  ',0
+s_title:    db 'Token Deleter 2.1  -  ',0
 s_tokens:   db ' Token in der Datenbank',0
-s_page:     db '   -   Seite ',0
-s_of:       db ' von ',0
-s_dt:       db '   (Anzeige ',0
+s_page:     db '   -   Nr. ',0
 s_dberr:    db 'Token-Datenbank nicht gefunden: diese UI-Version wird nicht unterst',0x9f,'tzt.',0
 s_token:    db 'Token ',0
 s_ask:      db ' wirklich l',0x9a,'schen?     J = Ja     N = Nein',0
@@ -1328,7 +1486,7 @@ s_notfound: db ' konnte nicht gel',0x9a,'scht werden.',0
 s_deldup:   db ' gel',0x9a,'scht (der erste von mehreren gleichen Eintr',0x8a,'gen).',0
 s_sel:      db 'Gew',0x8a,'hlt: ',0
 s_selhelp:  db '     Entf = l',0x9a,'schen',0
-s_help:     db 'Klick = ausw',0x8a,'hlen    Pfeile / Bild = bl',0x8a,'ttern    Entf (L) = l',0x9a,'schen    F5 = neu laden',0
+s_help:     db 'Klick / Pfeile = ausw',0x8a,'hlen    Entf (L) = l',0x9a,'schen    F5 = neu laden',0
 
 win:      dw 0
 winw:     dw 320
@@ -1336,13 +1494,17 @@ winh:     dw 200
 lasty:    dw 0
 cols:     dw 1
 rows:     dw 1
-perpage:  dw 1
 top:      dw 0
 sel:      dw NONE
 ntok:     dw 0
 tokfile:  dw 0
 cx0:      dw 0
 orgx:     dw 0
+painty:   dw 0
+docw:     dw 0
+doch:     dw 0
+entds:    dw 0
+entes:    dw 0
 orgy:     dw 0
 badicon:  db 0
 dupflag:  db 0
